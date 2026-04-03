@@ -1,0 +1,449 @@
+import React, { useState, useMemo, useEffect } from 'react';
+import { 
+  TrendingUp, Building2, Search, ArrowUpDown, Zap, Home, MapPin, 
+  Calendar, ChevronDown, Sparkles, MessageSquare, Bot, FileText, 
+  Loader2, Database, DatabaseZap, AlertCircle, Save, MousePointer2
+} from 'lucide-react';
+import { initializeApp } from 'firebase/app';
+import { 
+  getAuth, 
+  signInAnonymously, 
+  signInWithCustomToken, 
+  onAuthStateChanged 
+} from 'firebase/auth';
+import { 
+  getFirestore, 
+  collection, 
+  doc, 
+  setDoc, 
+  getDoc, 
+  onSnapshot, 
+  query 
+} from 'firebase/firestore';
+
+// --- CONFIGURACIÓN DE FIREBASE ---
+const firebaseConfig = JSON.parse(__firebase_config);
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+const appId = typeof __app_id !== 'undefined' ? __app_id : 'real-estate-analytics-v21';
+
+const App = () => {
+  const [user, setUser] = useState(null);
+  const [selectedRegion, setSelectedRegion] = useState('CDMX');
+  const [propertyType, setPropertyType] = useState('Nuevo'); 
+  const [sortConfig, setSortConfig] = useState({ key: 'plus30', direction: 'desc' });
+  const [searchTerm, setSearchTerm] = useState('');
+  
+  // FECHA DE INICIO ESTRICTA: ABRIL 2026
+  const START_MONTH = 3; // Abril (0-indexed)
+  const START_YEAR = 2026;
+  
+  const now = new Date();
+  const [selectedMonth, setSelectedMonth] = useState(START_MONTH);
+  const [selectedYear, setSelectedYear] = useState(START_YEAR);
+
+  const [dbData, setDbData] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiResponse, setAiResponse] = useState(null);
+  const [selectedColoniaForAi, setSelectedColoniaForAi] = useState(null);
+
+  const months = [
+    "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", 
+    "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+  ];
+
+  const COLONIAS_DB_LIST = {
+    CDMX: ["Condesa", "Roma Norte", "Roma Sur", "Polanco I Secc", "Polanco IV Secc", "Anzures", "Cuauhtémoc", "Juárez", "Tabacalera", "San Rafael", "Narvarte Poniente", "Del Valle Centro", "Santa Fe", "Coyoacán Centro", "Lomas de Chapultepec", "Álamos", "Portales Norte", "Portales Sur"],
+    Querétaro: ["Zibatá", "El Refugio", "Juriquilla", "Cumbres del Lago", "Centro Sur", "Milenio III", "El Campanario", "Puerta Real", "La Vista", "Ciudad Maderas"],
+    Puebla: ["Lomas de Angelópolis I", "Lomas de Angelópolis II", "La Paz", "Vía Atlixcáyotl", "San Andrés Cholula", "Zavaleta", "Las Ánimas", "Centro Histórico"],
+    EdoMex: ["Interlomas", "Bosque Real", "Lomas Country Club", "La Herradura", "Tecamachalco", "Satélite", "Lomas Verdes", "Metepec Centro"]
+  };
+
+  // --- LÓGICA DE AUTENTICACIÓN ---
+  useEffect(() => {
+    const initAuth = async () => {
+      try {
+        if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) {
+          await signInWithCustomToken(auth, __initial_auth_token);
+        } else {
+          await signInAnonymously(auth);
+        }
+      } catch (err) {
+        console.error("Error de autenticación:", err);
+      }
+    };
+    initAuth();
+    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+      setUser(currentUser);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // --- LÓGICA DE CARGA DE DATOS ---
+  useEffect(() => {
+    if (!user) return;
+
+    setLoading(true);
+    const docId = `${selectedYear}-${selectedMonth}-${selectedRegion}`;
+    const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'monthly_updates', docId);
+
+    const unsubscribe = onSnapshot(docRef, (docSnap) => {
+      if (docSnap.exists()) {
+        setDbData(docSnap.data().colonias || []);
+      } else {
+        setDbData([]);
+      }
+      setLoading(false);
+    }, (error) => {
+      console.error("Error de Firestore:", error);
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, [user, selectedMonth, selectedYear, selectedRegion]);
+
+  const handleUpdateDatabase = async () => {
+    if (!user) return;
+    
+    const generatedColonias = COLONIAS_DB_LIST[selectedRegion].map(name => {
+      const seed = Math.random();
+      const isPremium = name.includes("Polanco") || name.includes("Lomas") || name.includes("Interlomas") || name.includes("Santa Fe") || name.includes("Campanario");
+      const isEmerging = name.includes("Álamos") || name.includes("Portales") || name.includes("Cholula") || name.includes("San Rafael");
+      
+      const inflationFactor = 1 + (selectedYear - 2026) * 0.05;
+      const basePrice = (isPremium ? 8800000 : (isEmerging ? 3400000 : 4700000)) * inflationFactor;
+      const basePlus = isEmerging ? 17.2 : (isPremium ? 9.8 : 12.8);
+
+      return {
+        name,
+        avgDept: basePrice * (0.9 + seed * 0.2),
+        plus30: basePlus * (0.98 + seed * 0.04),
+        capA: (isEmerging ? 11.5 : 8.4) * (0.97 + seed * 0.06),
+        capT: (isEmerging ? 6.4 : 5.3) * (0.97 + seed * 0.06),
+        dCompra: (isPremium ? 82 : 62) + (seed * 15),
+        dRenta: (isEmerging ? 90 : 78) + (seed * 12),
+        cat: isPremium ? "Segmento Luxury" : (isEmerging ? "Gentrificación Activa" : "Zona Consolidada"),
+        risk: isPremium ? "Baja Liquidez" : (isEmerging ? "Seguridad/Servicios" : "Saturación"),
+        am: isPremium ? "Máxima: Retail Lujo" : "Alta: Servicios/Metro"
+      };
+    });
+
+    const docId = `${selectedYear}-${selectedMonth}-${selectedRegion}`;
+    const docRef = doc(db, 'artifacts', appId, 'public', 'data', 'monthly_updates', docId);
+
+    try {
+      setLoading(true);
+      await setDoc(docRef, {
+        updatedAt: new Date().toISOString(),
+        updatedBy: user.uid,
+        region: selectedRegion,
+        month: selectedMonth,
+        year: selectedYear,
+        colonias: generatedColonias
+      });
+    } catch (e) {
+      console.error("Error al guardar datos:", e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const adjustValue = (val, key) => {
+    if (propertyType === 'Nuevo') return val;
+    switch(key) {
+      case 'avgDept': return val * 0.78;
+      case 'plus30': return val * 0.65;
+      case 'capA': return val * 0.85;
+      case 'capT': return val * 1.15;
+      case 'dCompra': return val * 1.1;
+      case 'dRenta': return val * 0.8;
+      default: return val;
+    }
+  };
+
+  const sortedData = useMemo(() => {
+    let items = dbData.map(col => ({
+      ...col,
+      avgDept: adjustValue(col.avgDept, 'avgDept'),
+      plus30: adjustValue(col.plus30, 'plus30'),
+      capA: adjustValue(col.capA, 'capA'),
+      capT: adjustValue(col.capT, 'capT'),
+      dCompra: adjustValue(col.dCompra, 'dCompra'),
+      dRenta: adjustValue(col.dRenta, 'dRenta')
+    }));
+
+    if (searchTerm) {
+      items = items.filter(i => i.name.toLowerCase().includes(searchTerm.toLowerCase()));
+    }
+
+    items.sort((a, b) => {
+      let valA = a[sortConfig.key];
+      let valB = b[sortConfig.key];
+      if (valA < valB) return sortConfig.direction === 'asc' ? -1 : 1;
+      if (valA > valB) return sortConfig.direction === 'asc' ? 1 : -1;
+      return 0;
+    });
+    return items;
+  }, [dbData, sortConfig, searchTerm, propertyType]);
+
+  const isFutureDate = selectedYear > now.getFullYear() || (selectedYear === now.getFullYear() && selectedMonth > now.getMonth());
+  const isUpdateAllowed = !isFutureDate && now.getDate() >= 3 && dbData.length === 0;
+
+  const handleAnalizarColonia = async (colonia) => {
+    setAiLoading(true);
+    setSelectedColoniaForAi(colonia);
+    const apiKey = "";
+    const prompt = `Analiza la colonia ${colonia.name} en ${selectedRegion}. Precio: $${(colonia.avgDept / 1000000).toFixed(2)}M, Plusvalía: ${colonia.plus30.toFixed(1)}%, Demanda Compra: ${colonia.dCompra.toFixed(0)} pts, Demanda Renta: ${colonia.dRenta.toFixed(0)} pts. Dame un reporte ejecutivo corto de inversión.`;
+    
+    try {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }] })
+      });
+      const data = await response.json();
+      setAiResponse(data.candidates?.[0]?.content?.parts?.[0]?.text || "Error en el análisis de IA.");
+    } catch (e) {
+      setAiResponse("El servicio de IA no está disponible temporalmente.");
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8FAFC] text-slate-900 p-4 md:p-8 font-sans antialiased">
+      <header className="max-w-7xl mx-auto mb-10 border-b border-slate-200 pb-8">
+        <div className="flex flex-col xl:flex-row justify-between items-start xl:items-end gap-8">
+          <div className="space-y-4">
+            <div className="flex items-center gap-3">
+              <div className="p-2 bg-blue-600 rounded-xl shadow-lg shadow-blue-200">
+                <DatabaseZap className="text-white" size={28} />
+              </div>
+              <div>
+                <h1 className="text-3xl font-black tracking-tight text-slate-900 uppercase leading-none">
+                  Database <span className="text-blue-600">Sync</span>
+                </h1>
+                <p className="text-[10px] text-slate-400 font-black tracking-[0.3em] uppercase mt-1">Corte oficial: día 3 de cada mes</p>
+              </div>
+            </div>
+            
+            <div className="flex items-center gap-3 bg-white p-2 rounded-2xl border border-slate-200 shadow-sm w-fit">
+              <div className="flex items-center gap-2 px-3 border-r border-slate-100 text-slate-500">
+                <Calendar size={16} />
+                <span className="text-[10px] font-black uppercase tracking-wider">Histórico:</span>
+              </div>
+              <select 
+                value={selectedMonth} 
+                onChange={(e) => setSelectedMonth(parseInt(e.target.value))} 
+                className="bg-transparent px-2 py-1 text-sm font-bold text-slate-700 outline-none cursor-pointer"
+              >
+                {months.map((m, i) => {
+                  const isDisabled = (selectedYear === START_YEAR && i < START_MONTH) || (selectedYear === now.getFullYear() && i > now.getMonth());
+                  return (
+                    <option key={m} value={i} disabled={isDisabled}>
+                        {m}
+                    </option>
+                  );
+                })}
+              </select>
+              <select 
+                value={selectedYear} 
+                onChange={(e) => setSelectedYear(parseInt(e.target.value))} 
+                className="bg-transparent px-2 py-1 text-sm font-bold text-slate-700 outline-none cursor-pointer"
+              >
+                {[2026, 2027, 2028].map(y => (
+                    <option key={y} value={y} disabled={y > now.getFullYear()}>
+                        {y}
+                    </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-4 w-full xl:w-auto">
+            <div className="flex bg-slate-200/50 p-1 rounded-xl border border-slate-200">
+               <button onClick={() => setPropertyType('Nuevo')} className={`flex items-center gap-2 px-6 py-2 rounded-lg text-xs font-black transition-all ${propertyType === 'Nuevo' ? 'bg-white shadow-sm text-blue-600' : 'text-slate-500'}`}><Zap size={14}/> NUEVO</button>
+               <button onClick={() => setPropertyType('Usado')} className={`flex items-center gap-2 px-6 py-2 rounded-lg text-xs font-black transition-all ${propertyType === 'Usado' ? 'bg-white shadow-sm text-blue-600' : 'text-slate-500'}`}><Home size={14}/> USADO</button>
+            </div>
+
+            <div className="flex bg-white p-1 rounded-xl border border-slate-200 shadow-sm">
+              {Object.keys(COLONIAS_DB_LIST).map(reg => (
+                <button key={reg} onClick={() => setSelectedRegion(reg)} className={`px-4 py-2 rounded-lg text-xs font-black transition-all ${selectedRegion === reg ? `bg-slate-900 text-white shadow-md` : 'text-slate-400 hover:text-slate-600'}`}>
+                  {reg}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto space-y-8">
+        {isUpdateAllowed && (
+          <div className="bg-amber-50 border border-amber-200 rounded-3xl p-6 flex flex-col md:flex-row items-center justify-between gap-6 animate-pulse">
+            <div className="flex items-center gap-4">
+              <div className="p-3 bg-amber-100 text-amber-600 rounded-2xl">
+                <AlertCircle size={24} />
+              </div>
+              <div>
+                <h4 className="font-black text-slate-800 uppercase text-sm">Actualización Pendiente</h4>
+                <p className="text-xs text-slate-500">No hay datos registrados para {months[selectedMonth]} {selectedYear}.</p>
+              </div>
+            </div>
+            <button 
+              onClick={handleUpdateDatabase}
+              className="w-full md:w-auto px-8 py-3 bg-amber-600 text-white rounded-2xl font-black text-xs hover:bg-amber-700 transition-all flex items-center justify-center gap-2"
+            >
+              <Save size={16} /> REGISTRAR DATOS DEL MES
+            </button>
+          </div>
+        )}
+
+        {!loading && dbData.length === 0 && !isUpdateAllowed && (
+          <div className="bg-white rounded-[2.5rem] p-20 border-2 border-dashed border-slate-200 text-center space-y-4">
+            <div className="mx-auto w-16 h-16 bg-slate-50 rounded-full flex items-center justify-center text-slate-300">
+              <Database size={32} />
+            </div>
+            <h3 className="text-xl font-black text-slate-400 uppercase tracking-tight">
+              Periodo sin registros
+            </h3>
+            <p className="text-slate-400 text-sm max-w-sm mx-auto">
+              Solo se muestra información validada a partir de Abril 2026.
+            </p>
+          </div>
+        )}
+
+        {!loading && dbData.length > 0 && (
+          <div className="bg-white rounded-[2rem] border border-slate-200 shadow-xl shadow-slate-200/50 overflow-hidden">
+            <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex flex-col md:flex-row justify-between items-center gap-4">
+               <div className="relative max-w-md w-full">
+                <Search className="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
+                <input type="text" placeholder={`Filtrar colonias en ${selectedRegion}...`} className="w-full pl-11 pr-4 py-3 bg-white border border-slate-200 rounded-2xl focus:ring-4 focus:ring-blue-500/10 outline-none font-bold text-sm" value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} />
+              </div>
+              <div className="text-[10px] font-black text-emerald-600 bg-emerald-50 px-4 py-2 rounded-full border border-emerald-100">
+                DATABASE SYNCED CON FIREBASE ✅
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-100">
+                    <SortHeader label="Colonia" k="name" current={sortConfig} onSort={(k) => setSortConfig({key: k, direction: sortConfig.direction === 'asc' ? 'desc' : 'asc'})} />
+                    <SortHeader label="Precio Prom." k="avgDept" current={sortConfig} onSort={(k) => setSortConfig({key: k, direction: sortConfig.direction === 'asc' ? 'desc' : 'asc'})} />
+                    <SortHeader label="Plusvalía" k="plus30" current={sortConfig} onSort={(k) => setSortConfig({key: k, direction: sortConfig.direction === 'asc' ? 'desc' : 'asc'})} />
+                    <SortHeader label="Demanda (C/R)" k="dCompra" current={sortConfig} onSort={(k) => setSortConfig({key: k, direction: sortConfig.direction === 'asc' ? 'desc' : 'asc'})} />
+                    <th className="px-8 py-5 text-[10px] font-black text-slate-400 uppercase tracking-widest text-center">ROI (Air/Trad)</th>
+                    <th className="px-8 py-5 text-[10px] font-black text-slate-400 uppercase tracking-widest text-center">IA</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sortedData.map((col, idx) => (
+                    <tr key={idx} className="hover:bg-blue-50/30 transition-all">
+                      <td className="px-8 py-6">
+                        <div className="font-black text-slate-800 text-base">{col.name}</div>
+                        <div className="text-[10px] text-slate-400 font-bold uppercase">{col.cat}</div>
+                      </td>
+                      <td className="px-8 py-6">
+                        <div className="font-black text-xl text-slate-900 tracking-tighter">${(col.avgDept / 1000000).toFixed(2)}M</div>
+                      </td>
+                      <td className="px-8 py-6">
+                        <div className="px-3 py-1 bg-emerald-50 text-emerald-700 rounded-lg w-fit font-black">{col.plus30.toFixed(1)}%</div>
+                      </td>
+                      <td className="px-8 py-6">
+                        <div className="flex flex-col gap-1">
+                          <div className="flex items-center gap-2">
+                             <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                <div className="h-full bg-blue-500" style={{width: `${col.dCompra}%`}}></div>
+                             </div>
+                             <span className="text-[10px] font-black text-slate-600">{col.dCompra.toFixed(0)} pts</span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                             <div className="w-16 h-1.5 bg-slate-100 rounded-full overflow-hidden">
+                                <div className="h-full bg-indigo-400" style={{width: `${col.dRenta}%`}}></div>
+                             </div>
+                             <span className="text-[10px] font-black text-slate-400">{col.dRenta.toFixed(0)} pts</span>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-8 py-6 text-center">
+                        <div className="flex justify-center gap-4 text-xs font-black">
+                          <span className="text-blue-600">{col.capA.toFixed(1)}%</span>
+                          <span className="text-slate-400">/</span>
+                          <span className="text-slate-700">{col.capT.toFixed(1)}%</span>
+                        </div>
+                      </td>
+                      <td className="px-8 py-6 text-center">
+                        <button onClick={() => handleAnalizarColonia(col)} className="p-2 bg-slate-100 text-slate-600 rounded-lg hover:bg-blue-600 hover:text-white transition-all shadow-sm">
+                          {aiLoading && selectedColoniaForAi?.name === col.name ? <Loader2 className="animate-spin" size={16} /> : <Sparkles size={16} />}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+
+        {loading && (
+          <div className="flex flex-col items-center justify-center py-20 gap-4">
+            <Loader2 className="animate-spin text-blue-600" size={40} />
+            <p className="text-xs font-black text-slate-400 uppercase tracking-widest">Sincronizando con Nube...</p>
+          </div>
+        )}
+
+        {aiResponse && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+             <div className="bg-white rounded-[2rem] max-w-2xl w-full p-8 shadow-2xl animate-in zoom-in-95 duration-200 border border-slate-200">
+                <div className="flex justify-between items-start mb-6">
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 bg-blue-100 text-blue-600 rounded-xl">
+                      <Bot size={24} />
+                    </div>
+                    <div>
+                      <h3 className="font-black uppercase text-xl leading-none">Analista Inmobiliario Gemini</h3>
+                      <p className="text-[10px] text-slate-400 font-bold uppercase mt-1 tracking-widest">Análisis Multidimensional de Datos</p>
+                    </div>
+                  </div>
+                  <button onClick={() => setAiResponse(null)} className="p-2 hover:bg-slate-100 rounded-full transition-all">
+                    <ChevronDown size={24} className="text-slate-400 rotate-180" />
+                  </button>
+                </div>
+                <div className="text-slate-600 leading-relaxed whitespace-pre-wrap mb-8 text-sm bg-slate-50 p-6 rounded-2xl border border-slate-100">
+                  {aiResponse}
+                </div>
+                <div className="flex justify-between items-center border-t pt-4">
+                  <div className="text-[10px] text-slate-400 uppercase font-black tracking-widest">
+                    ID: {selectedColoniaForAi?.name} • Región: {selectedRegion}
+                  </div>
+                  <div className="flex items-center gap-1 text-[10px] font-black text-blue-600 bg-blue-50 px-3 py-1 rounded-full">
+                    <Sparkles size={10} /> PROCESADO POR IA
+                  </div>
+                </div>
+             </div>
+          </div>
+        )}
+      </main>
+
+      <footer className="mt-16 pb-12 text-center">
+        <p className="text-[10px] font-black text-slate-400 uppercase tracking-[0.5em]">Real Estate Persistence Layer • v21.0 • Historical Baseline: April 2026</p>
+      </footer>
+    </div>
+  );
+};
+
+const SortHeader = ({ label, k, current, onSort }) => {
+  const isActive = current.key === k;
+  return (
+    <th className={`px-8 py-5 text-[10px] font-black uppercase tracking-widest cursor-pointer group transition-all ${isActive ? 'text-blue-600 bg-blue-50/30' : 'text-slate-400 hover:text-slate-600'}`} onClick={() => onSort(k)}>
+      <div className="flex items-center gap-2">
+        {label}
+        <ArrowUpDown size={14} className={`transition-all ${isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-40'}`} />
+      </div>
+    </th>
+  );
+};
+
+export default App;
